@@ -453,23 +453,6 @@ MLflow ghi nhận ba phiên bản mô hình đã được phê duyệt, với Va
 
 Đối với mô hình bị từ chối, thông tin huấn luyện vẫn được lưu trong MLflow Tracking để phục vụ truy vết, nhưng không xuất hiện thêm phiên bản trong Registry. Kết quả cho thấy hệ thống duy trì được lịch sử thí nghiệm mà không làm ảnh hưởng đến phiên bản đang phục vụ.
 
-### 4.2.3. Chất lượng dự đoán của mô hình champion
-
-Chất lượng dự đoán của mô hình champion v3 được đánh giá trên tập validation (03/2025) và tập test (04/2025), mỗi tập 100.000 bản ghi, và so sánh với baseline luôn dự đoán bằng trung vị thời lượng chuyến đi của tập huấn luyện (12 phút).
-
-**Bảng 4.2. Chất lượng dự đoán của mô hình champion v3 so với baseline**
-
-|Tập dữ liệu|Mô hình|MAE (phút)|RMSE (phút)|
-|---|---|---|---|
-|Validation (03/2025)|LightGBM v3|3,6445|6,1944|
-|Validation (03/2025)|Baseline trung vị|7,9247|12,6717|
-|Test (04/2025)|LightGBM v3|3,8995|6,5652|
-|Test (04/2025)|Baseline trung vị|8,4226|13,4526|
-
-LightGBM giảm MAE khoảng **54%** so với baseline trên cả hai tập. MAE trên tập test cao hơn validation khoảng 0,25 phút (khoảng 7%), phù hợp với việc tập test xa hơn về thời gian so với dữ liệu huấn luyện; mức chênh nhỏ cho thấy mô hình không bị phụ thuộc quá mức vào tập validation. RMSE lớn hơn MAE khoảng 1,7 lần, phản ánh vẫn còn một số chuyến đi có sai số lớn. Tập test chỉ được dùng để báo cáo, không tham gia quyết định của Validation Gate.
-
-Số liệu trên được lấy từ kết quả huấn luyện lại v3 với cùng cấu hình, dữ liệu và seed. Do quá trình huấn luyện có tính tất định, Validation MAE thu được trùng khớp với giá trị lưu trong Model Registry (3,6445 phút).
-
 ## 4.3. Kiểm chứng dịch vụ suy luận và giám sát vận hành
 
 ### 4.3.1. Kiểm chứng FastAPI Model Serving
@@ -506,7 +489,7 @@ Nhóm sử dụng k6 để tạo lưu lượng HTTP qua Internal ALB nhằm đá
 
 _Hình 4.6. Diễn biến thông lượng yêu cầu, mức sử dụng CPU và số lượng replica trong thử nghiệm HPA._
 
-**Bảng 4.3. Kết quả các kịch bản kiểm thử tải**
+**Bảng 4.2. Kết quả các kịch bản kiểm thử tải**
 
 |Chỉ số|Hiệu chỉnh tải|Tải phát hành thông thường|
 |---|---|---|
@@ -518,8 +501,6 @@ _Hình 4.6. Diễn biến thông lượng yêu cầu, mức sử dụng CPU và 
 |Dropped iterations|3.026|88|
 
 Hai kịch bản được thực hiện độc lập: thử nghiệm hiệu chỉnh tải sử dụng phiên bản Stable v1 để quan sát HPA, trong khi tải phát hành thông thường được ghi nhận trong quá trình phát hành v1 lên v2.
-
-Các số liệu k6 ghi nhận trong giai đoạn đầu của Phase 3 (khoảng 55.398 yêu cầu) không được sử dụng trong bảng trên. Khi rà soát, nhóm phát hiện biến môi trường `K6_VUS` và `K6_DURATION` ghi đè cấu hình `constant-arrival-rate`, khiến k6 tạo tải bão hòa theo số VU thay vì tốc độ cố định. Sau khi chuyển sang các biến `LOAD_*` riêng của dự án, các phép đo được thực hiện lại với tốc độ yêu cầu xác định như Bảng 4.3.
 
 Ở mức tải 40 RPS, hệ thống đạt tốc độ xử lý thực tế gần với mức yêu cầu, với P95 khoảng 31,63 ms và không ghi nhận HTTP failure trong bài kiểm thử này.
 
@@ -595,9 +576,9 @@ Kết quả này chứng minh chuỗi tự động hóa **CI → Training → Va
 
 ## 4.5. Ước tính chi phí hạ tầng
 
-Chi phí chủ yếu của nền tảng đến từ các tài nguyên chạy liên tục: EKS control plane và ba node EC2 `t3.large` On-Demand (hai node `system`, một node inference) như đã kiểm chứng ở mục 4.1. Bảng 4.5 ước tính chi phí theo giá On-Demand tại vùng `ap-southeast-1`, tra cứu tháng 11/2026.
+Chi phí chủ yếu của nền tảng đến từ các tài nguyên chạy liên tục: EKS control plane và ba node EC2 `t3.large` On-Demand (hai node `system`, một node inference) như đã kiểm chứng ở mục 4.1. Bảng 4.4 ước tính chi phí theo giá On-Demand tại vùng `ap-southeast-1`, tra cứu tháng 11/2026.
 
-**Bảng 4.5. Ước tính chi phí các tài nguyên chạy liên tục**
+**Bảng 4.4. Ước tính chi phí các tài nguyên chạy liên tục**
 
 |Thành phần|Số lượng|Đơn giá (USD/giờ)|Chi phí (USD/giờ)|
 |---|---|---|---|
@@ -654,3 +635,4 @@ Từ các kết quả và hạn chế trên, đề tài có thể tiếp tục �
 
 Nhìn chung, đề tài đã hoàn thành mục tiêu xây dựng và kiểm chứng một nền tảng MLOps trên AWS trong phạm vi thực nghiệm, tạo cơ sở để tiếp tục phát triển thành hệ thống có độ tin cậy và khả năng tự động hóa cao hơn.
 
+**Mã nguồn:** [`https://github.com/HaiXon231/mlops-platform-aws`](https://github.com/HaiXon231/mlops-platform-aws)

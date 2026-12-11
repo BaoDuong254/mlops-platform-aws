@@ -1,7 +1,7 @@
 {
-  "headings": 52,
-  "paragraphs": 154,
-  "table_cells": 205,
+  "headings": 51,
+  "paragraphs": 151,
+  "table_cells": 185,
   "evidence_captions": 9,
   "figure_count": 12,
   "figure_pdf_pages": {
@@ -13,16 +13,16 @@
     "4.3": 24,
     "4.4": 25,
     "4.5": 26,
-    "4.6": 27,
-    "4.7": 30,
-    "4.8": 31,
-    "4.9": 32
+    "4.6": 26,
+    "4.7": 29,
+    "4.8": 30,
+    "4.9": 31
   },
   "grafana_mapping": "PASS",
   "historical_notes": 3,
   "pages": 37,
   "roman_chapters": true,
-  "grid_tables": 14,
+  "grid_tables": 13,
   "rotated_pages": 0,
   "diagrams_from_images": true,
   "figure_table_lists": false,
@@ -30,7 +30,7 @@
   "bundled_font": "Computer Modern Unicode",
   "network_figure_in_section_311": true,
   "figure_lead_in_text_removed": true,
-  "source_sha256": "ce6d8ad92370aaef44d5415a8f23fe27691f98f0cf4846604ea75b2c27ab291f",
-  "pdf_sha256": "d47ea814159b72e4852a8e8f42f2afaee1842c8e61d1180dbc557a11bfbe36e4",
+  "source_sha256": "0b0c1941f1ab3a3af08f268768682acf93927a841fc67cf1217bcc8fa36c270e",
+  "pdf_sha256": "840208c981f2ff39c26c295cece7ef8c88a823c2c4507789d3da6c7e7bdfc73b",
   "status": "PASS"
 }

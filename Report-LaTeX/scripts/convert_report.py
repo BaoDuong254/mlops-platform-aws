@@ -29,7 +29,6 @@ TABLE_CAPTIONS = [
     "Các workflow GitHub Actions",
     "Các điều kiện chấp nhận Canary",
     "So sánh kết quả Validation Gate",
-    "Chất lượng dự đoán của mô hình champion v3 so với baseline",
     "Kết quả các kịch bản kiểm thử tải",
     "Phân bổ lưu lượng trong quá trình phát hành thành công",
     "Ước tính chi phí các tài nguyên chạy liên tục",
@@ -38,10 +37,10 @@ TABLE_CAPTIONS = [
 TABLE_WIDTHS = [
     [.34, .34, .32], [.38, .62], [.35, .65], [.35, .65], [.35, .65],
     [.23, .40, .37], [.31, .69], [.25, .75], [.42, .58],
-    [.44, .28, .28], [.30, .30, .20, .20], [.42, .27, .31], [.50, .25, .25], [.40, .16, .22, .22],
+    [.44, .28, .28], [.42, .27, .31], [.50, .25, .25], [.40, .16, .22, .22],
 ]
 # Keep existing references stable when the revised chapter removes a table.
-TABLE_LABEL_IDS = [1, 2, 3, 4, 5, 6, 9, 10, 12, 14, 17, 15, 16, 18]
+TABLE_LABEL_IDS = [1, 2, 3, 4, 5, 6, 9, 10, 12, 14, 15, 16, 18]
 DIAGRAM_CAPTIONS = {
     "architecture": "Kiến trúc tổng thể nền tảng MLOps trên AWS.",
     "lifecycle": "Luồng dữ liệu và vòng đời mô hình MLOps.",
@@ -275,7 +274,10 @@ def convert():
                 out.append(r"\begin{equation}" + "\n" + r"\operatorname{MAE}_{\text{candidate}} \leq \operatorname{MAE}_{\text{reference}}\times(1-\delta)" + "\n" + r"\label{eq:validation-gate}\end{equation}")
                 handled["display_equations"] += 1
             else:
-                out.append(inline(body) + "\n")
+                if raw.startswith("**Mã nguồn:**"):
+                    out.append(r"\par\addvspace{\baselineskip}\noindent " + inline(body) + "\n")
+                else:
+                    out.append(inline(body) + "\n")
                 handled["prose_paragraphs"] += 1
             i += 3
             continue
