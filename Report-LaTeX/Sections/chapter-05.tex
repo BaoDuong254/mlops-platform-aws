@@ -11,41 +11,44 @@
 \subsection{Kết quả đạt được và hạn chế}
 
 
-Đề tài đã xây dựng và kiểm chứng thành công nền tảng MLOps trên AWS, tích hợp các chức năng chính của vòng đời Machine Learning, từ huấn luyện và quản lý mô hình đến triển khai, giám sát và kiểm soát phát hành.
+Đề tài đã xây dựng và kiểm chứng thành công một nền tảng MLOps trên AWS, tích hợp các thành phần từ huấn luyện, quản lý phiên bản mô hình đến triển khai, giám sát và kiểm soát phát hành. Thông qua bài toán dự đoán thời lượng chuyến đi taxi tại New York, hệ thống đã hiện thực các chức năng chính của vòng đời Machine Learning trên môi trường cloud.
 
 
-Những kết quả đạt được bao gồm:
+\textbf{Về hạ tầng và quản lý tài nguyên}, hệ thống sử dụng Terraform để triển khai và quản lý các dịch vụ AWS, kết hợp Amazon EKS và Karpenter để điều phối tài nguyên tính toán. Việc phân tách Spot Instances cho huấn luyện và On-Demand Instances cho dịch vụ suy luận giúp sử dụng tài nguyên phù hợp với đặc điểm của từng workload.
+
+
+\textbf{Về huấn luyện và quản lý mô hình}, pipeline LightGBM được tích hợp với MLflow để theo dõi thí nghiệm, lưu trữ artifacts và quản lý phiên bản. Validation Gate cho phép tự động đánh giá chất lượng mô hình, chỉ chấp thuận những ứng viên đáp ứng điều kiện đã xác định. Kết quả thực nghiệm xác nhận hệ thống có khả năng phân biệt giữa việc huấn luyện hoàn tất và việc mô hình đủ điều kiện phát hành.
+
+
+\textbf{Về triển khai và vận hành}, nền tảng đã kết hợp FastAPI, GitHub Actions, Argo CD và Argo Rollouts thành một quy trình phát hành có kiểm soát. Hệ thống thực hiện thành công chuỗi tự động hóa toàn trình CI → Training → Release, từ kiểm thử mã nguồn, huấn luyện trên cloud đến triển khai Canary và cập nhật phiên bản phục vụ. Khả năng từ chối bản phát hành không đạt yêu cầu, tự động hoàn tác cấu hình GitOps và duy trì phiên bản Stable đã được kiểm chứng được xác nhận riêng qua một lần Release kích hoạt thủ công có fault injection. Bên cạnh đó, Prometheus, Grafana và HPA hỗ trợ giám sát hiệu năng và điều chỉnh số lượng replica theo tải.
+
+
+Tuy đạt được các mục tiêu chính, hệ thống vẫn tồn tại một số hạn chế:
 
 
 \begin{itemize}
 
 \item 
 
-\textbf{Hạ tầng và quản lý tài nguyên:} Sử dụng Terraform để triển khai hạ tầng AWS, kết hợp Amazon EKS và Karpenter để điều phối tài nguyên. Workload huấn luyện được triển khai trên Spot Instances, trong khi dịch vụ suy luận sử dụng On-Demand Instances.
+\textbf{Khả năng sẵn sàng và khôi phục:} Môi trường thực nghiệm chưa được thiết kế và kiểm chứng theo yêu cầu High Availability toàn diện. PostgreSQL vẫn sử dụng một replica, trong khi cơ chế backup/restore đã được hiện thực nhưng chưa có đánh giá định lượng về thời gian và mức độ mất dữ liệu có thể chấp nhận khi xảy ra sự cố.
 
 
 \item 
 
-\textbf{Huấn luyện và quản lý mô hình:} Xây dựng Training Pipeline với LightGBM, tích hợp MLflow để theo dõi thí nghiệm và quản lý phiên bản. Validation Gate hỗ trợ kiểm duyệt chất lượng mô hình trước khi chuyển sang giai đoạn phát hành.
+\textbf{Độ tin cậy khi phát hành:} Canary và cơ chế rollback đã được kiểm chứng trong các trường hợp xác định, nhưng vẫn ghi nhận lỗi tại ALB trong quá trình chuyển đổi lưu lượng. Hệ thống chưa bảo đảm triển khai không gián đoạn hoặc xử lý tự động mọi tình huống lỗi.
 
 
 \item 
 
-\textbf{Tự động hóa triển khai:} Tích hợp GitHub Actions, FastAPI, Argo CD và Argo Rollouts để thực hiện CI/CD và Canary Deployment. Hệ thống đã kiểm chứng thành công quy trình tự động toàn trình CI → Training → Release. Khả năng từ chối bản phát hành không đạt yêu cầu và khôi phục phiên bản Stable được kiểm chứng riêng qua một lần Release kích hoạt thủ công có fault injection.
+\textbf{Khả năng mở rộng và giám sát:} HPA đã thể hiện khả năng điều chỉnh replica, nhưng chưa có thử nghiệm đối chứng để xác định mức cải thiện thông lượng. Dữ liệu giám sát được lưu trữ ngắn hạn, chưa đáp ứng nhu cầu phân tích và đối chiếu hiệu năng trong thời gian dài.
 
 
 \item 
 
-\textbf{Giám sát và mở rộng:} Sử dụng Prometheus và Grafana để theo dõi các chỉ số vận hành. HPA cho phép tự động điều chỉnh số lượng replica theo mức sử dụng CPU.
+\textbf{Phạm vi tự động hóa:} Quy trình đã hỗ trợ huấn luyện và phát hành tự động khi có thay đổi mã nguồn phù hợp, nhưng chưa hiện thực cơ chế phát hiện Data Drift và tự động kích hoạt tái huấn luyện dựa trên sự thay đổi của dữ liệu thực tế.
 
 
 \end{itemize}
-
-Bên cạnh những kết quả trên, hệ thống vẫn còn một số hạn chế. Kiến trúc hiện tại chưa đáp ứng đầy đủ yêu cầu \textbf{High Availability} và \textbf{Disaster Recovery}. Mặc dù đã có cơ chế backup/restore, khả năng khôi phục khi xảy ra sự cố lớn vẫn cần được đánh giá thêm.
-
-
-Đối với quá trình vận hành, cơ chế Canary và rollback mới được kiểm chứng trong các kịch bản xác định, chưa bao phủ mọi tình huống lỗi. HPA đã thể hiện khả năng tự động mở rộng nhưng chưa có thử nghiệm đối chứng để đánh giá hiệu quả cải thiện thông lượng. Ngoài ra, dữ liệu giám sát chưa được lưu trữ dài hạn và hệ thống chưa hỗ trợ phát hiện Data Drift để tự động kích hoạt tái huấn luyện.
-
 
 \subsection{Hướng phát triển}
 

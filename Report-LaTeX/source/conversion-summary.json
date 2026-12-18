@@ -1,18 +1,18 @@
 {
-  "headings": 51,
-  "prose_paragraphs": 151,
-  "lists": 8,
-  "list_items": 26,
+  "headings": 57,
+  "prose_paragraphs": 194,
+  "lists": 9,
+  "list_items": 28,
   "resolved_obsidian_images": 1,
   "resolved_diagram_placeholders": 3,
   "mermaid_diagrams": 2,
   "resolved_editorial_figure_notes": 1,
   "captions_moved_to_figures": 10,
   "display_equations": 1,
-  "captions_moved_to_tables": 3,
+  "captions_moved_to_tables": 4,
   "chapters": 5,
-  "tables": 13,
+  "tables": 18,
   "evidence_figures": 9,
   "total_figures": 12,
-  "source_sha256": "0b0c1941f1ab3a3af08f268768682acf93927a841fc67cf1217bcc8fa36c270e"
+  "source_sha256": "8b98e9ba6de3056571a754840979202ab22d9101df4e1af81e5b50a87f62ce96"
 }

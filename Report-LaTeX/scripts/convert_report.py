@@ -25,10 +25,15 @@ TABLE_CAPTIONS = [
     "Công nghệ huấn luyện, quản lý mô hình và serving",
     "Công nghệ CI/CD, triển khai và giám sát",
     "Các nhóm chức năng của nền tảng MLOps",
+    "Các lớp hạ tầng Terraform",
+    "Các NodePool dành cho application workloads",
     "Các API chính của dịch vụ suy luận",
     "Các workflow GitHub Actions",
+    "Các giai đoạn triển khai Canary",
     "Các điều kiện chấp nhận Canary",
+    "Cấu hình Horizontal Pod Autoscaler",
     "So sánh kết quả Validation Gate",
+    "Chất lượng dự đoán của mô hình champion v3 so với baseline",
     "Kết quả các kịch bản kiểm thử tải",
     "Phân bổ lưu lượng trong quá trình phát hành thành công",
     "Ước tính chi phí các tài nguyên chạy liên tục",
@@ -36,15 +41,16 @@ TABLE_CAPTIONS = [
 # Ratios are table column widths relative to the available paragraph width.
 TABLE_WIDTHS = [
     [.34, .34, .32], [.38, .62], [.35, .65], [.35, .65], [.35, .65],
-    [.23, .40, .37], [.31, .69], [.25, .75], [.42, .58],
-    [.44, .28, .28], [.42, .27, .31], [.50, .25, .25], [.40, .16, .22, .22],
+    [.23, .40, .37], [.18, .40, .42], [.32, .22, .46], [.31, .69], [.25, .75],
+    [.20, .30, .50], [.42, .58], [.60, .40],
+    [.44, .28, .28], [.30, .30, .20, .20], [.42, .27, .31], [.50, .25, .25], [.40, .16, .22, .22],
 ]
-# Keep existing references stable when the revised chapter removes a table.
-TABLE_LABEL_IDS = [1, 2, 3, 4, 5, 6, 9, 10, 12, 14, 15, 16, 18]
+# Stable label ids, independent of table order.
+TABLE_LABEL_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 15, 16, 18]
 DIAGRAM_CAPTIONS = {
     "architecture": "Kiến trúc tổng thể nền tảng MLOps trên AWS.",
     "lifecycle": "Luồng dữ liệu và vòng đời mô hình MLOps.",
-    "network": "Cấu trúc mạng và các thành phần hạ tầng triển khai trên AWS.",
+    "network": "Cấu trúc mạng AWS và EKS.",
 }
 FIGURE_CAPTIONS = [
     "Hạ tầng tính toán và các workloads đang hoạt động trên Amazon EKS.",

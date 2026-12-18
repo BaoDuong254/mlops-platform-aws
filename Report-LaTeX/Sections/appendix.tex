@@ -1,0 +1,142 @@
+% Phụ lục viết tay (không sinh từ report.md); lệnh lấy từ README.md, docs/setup.md và DEMO_RUNBOOK.md.
+\clearpage
+\section*{Phụ lục A. Hướng dẫn khởi tạo hạ tầng}
+\addcontentsline{toc}{section}{Phụ lục A. Hướng dẫn khởi tạo hạ tầng}
+\fvset{frame=single,framesep=2mm,fontsize=\footnotesize,baselinestretch=1,xleftmargin=0mm}
+\newcommand{\appsub}[1]{\subsection*{#1}\addcontentsline{toc}{subsection}{#1}}
+
+Phụ lục tổng hợp các lệnh để người dùng khác dựng lại nền tảng từ mã nguồn tại \href{https://github.com/HaiXon231/mlops-platform-aws}{\code{github.com/HaiXon231/mlops-platform-aws}}. Các lệnh được chạy tại thư mục gốc của repository; chi tiết và các trường hợp đặc biệt được trình bày trong \code{README.md}, \code{docs/setup.md} và \code{DEMO_RUNBOOK.md}. Các bước \code{apply}, \code{push}, \code{train} tạo tài nguyên AWS tính phí, vì vậy cần xem kỹ kết quả \code{terraform plan} trước khi áp dụng.
+
+\appsub{A.1. Yêu cầu trước khi bắt đầu}
+
+\begin{itemize}
+\item Ubuntu/Linux với Python 3.12, uv, Git, Make, Docker, AWS CLI v2, Terraform 1.16.6, kubectl, Helm và GitHub CLI.
+\item Tài khoản AWS có quyền tạo S3, ECR, VPC, EKS, IAM, EC2 và Pod Identity, đủ quota và ngân sách; service-linked role cho EC2 Spot trước lần dùng Spot đầu tiên.
+\item GitHub repository bật Actions; tài khoản AWS đã có OIDC provider \code{token.actions.githubusercontent.com} (Terraform chỉ đọc provider này, không tự tạo).
+\end{itemize}
+
+\appsub{A.2. Cấu hình cho tài khoản AWS và repository khác}
+
+Một số giá trị đang gắn với tài khoản và repository gốc. Trước khi triển khai trên tài khoản khác, cần thay đổi đồng bộ theo bảng ở mục 2 của \code{docs/setup.md}, gồm: GitHub owner/repository ID trong \code{infra/terraform/platform/m32_release_iam.tf} và \code{.github/workflows/release.yml}; ECR URI trong các script release; \code{repoURL} trong \code{deploy/argocd/inference-application-*.yaml}; image digest trong \code{deploy/gitops/inference/deployment.yaml}. Tên cluster \code{mlops-aws-dev} ứng với \code{environment=dev}; việc đổi region hoặc môi trường cần rà soát cả backend, Availability Zones và manifests.
+
+\appsub{A.3. Khởi tạo hạ tầng bằng Terraform}
+
+Ba lớp được triển khai theo thứ tự Bootstrap → Persistent → Platform. Platform giới hạn truy cập EKS API theo địa chỉ IPv4 \code{/32} của người quản trị.
+
+\begin{Verbatim}
+git clone https://github.com/HaiXon231/mlops-platform-aws.git
+cd mlops-platform-aws
+make training-setup && make check
+export AWS_PROFILE=<profile> AWS_REGION=ap-southeast-1
+aws sts get-caller-identity
+
+make tf-bootstrap-init && make tf-bootstrap-plan && make tf-bootstrap-apply
+make tf-persistent-init && make tf-persistent-plan && make tf-persistent-apply
+
+export TF_VAR_eks_public_access_cidrs="$(printf '["%s/32"]' \
+  "$(curl -4fsS https://checkip.amazonaws.com)")"
+make tf-platform-init
+make tf-platform-plan          # chỉ được có "to add", không có destroy
+make tf-platform-apply         # khoảng 15-20 phút
+\end{Verbatim}
+
+File \code{infra/terraform/bootstrap/terraform.tfstate} dùng local state, cần được sao lưu an toàn ngoài Git.
+
+\appsub{A.4. Cấu hình nền tảng Kubernetes}
+
+\begin{Verbatim}
+aws eks update-kubeconfig --name mlops-aws-dev --region "$AWS_REGION"
+make k8s-bootstrap && make k8s-verify                   # Karpenter, Argo CD
+make canary-addons-deploy && make canary-addons-verify  # LB Controller, Rollouts
+kubectl apply -f deploy/bootstrap/github-training-rbac.yaml \
+              -f deploy/bootstrap/m32-github-release-rbac.yaml \
+              -f deploy/bootstrap/release-traffic-rbac.yaml
+\end{Verbatim}
+
+\appsub{A.5. Dữ liệu, MLflow và huấn luyện lần đầu}
+
+\begin{Verbatim}
+make data-download && make training-test
+make cloud-images-build && make cloud-images-push
+make cloud-data-sync
+read -rsp 'MLflow DB password: ' MLFLOW_DB_PASSWORD; echo
+export MLFLOW_DB_PASSWORD
+make cloud-deploy                  # PostgreSQL + MLflow trên EKS
+unset MLFLOW_DB_PASSWORD
+make cloud-verify
+make cloud-train                   # Kubernetes Job trên Spot + Validation Gate
+VERIFY_TRAINING=1 make cloud-verify
+\end{Verbatim}
+
+\appsub{A.6. Phục vụ mô hình, GitOps và giám sát}
+
+\Needspace{9\baselineskip}
+Lần triển khai đầu tiên cần một phiên bản đã được phê duyệt trong Model Registry. Mở port-forward MLflow ở một terminal, sau đó đóng gói image ở terminal khác:
+
+\begin{Verbatim}
+make m23-port-forward                                  # terminal 1
+make serving-export MLFLOW_TRACKING_URI=http://127.0.0.1:5000
+make serving-build && make serving-push && make serving-manifest-check
+\end{Verbatim}
+
+Thay ECR URI, digest và model version vừa in ra vào \code{deploy/gitops/inference/deployment.yaml}, commit lên nhánh \code{main}, rồi bật GitOps và giám sát:
+
+\begin{Verbatim}
+kubectl apply -f deploy/argocd/inference-application-automated.yaml
+helm repo add prometheus-community \
+  https://prometheus-community.github.io/helm-charts
+helm repo add grafana-community https://grafana-community.github.io/helm-charts
+helm repo update
+read -rsp 'Grafana admin password: ' GRAFANA_ADMIN_PASSWORD; echo
+export GRAFANA_ADMIN_PASSWORD
+make monitoring-deploy && make monitoring-verify
+unset GRAFANA_ADMIN_PASSWORD
+\end{Verbatim}
+
+\appsub{A.7. Cấu hình GitHub Actions}
+
+Các workflow cần những Repository Variables sau (không phải secrets); giá trị lấy từ Terraform outputs và GitHub API (\code{gh api repos/<owner>/<repo>}):
+
+\begin{itemize}
+\item \code{AWS_ACCOUNT_ID}, \code{AWS_REGION}, \code{EKS_CLUSTER_NAME};
+\item \code{AWS_ROLE_TRAIN}, \code{AWS_ROLE_RELEASE};
+\item \code{EXPECTED_REPOSITORY_ID}, \code{EXPECTED_OWNER_ID};
+\item \code{TRAINING_ECR_REPOSITORY}, \code{INFERENCE_ECR_REPOSITORY}, \code{DATA_BUCKET};
+\item \code{AUTO_MLOPS_ENABLED}, \code{AUTO_MLOPS_BASELINE_SHA} (chỉ khi bật pipeline tự động, xem \code{docs/automated-pipeline.md}).
+\end{itemize}
+
+Sau đó có thể kích hoạt huấn luyện và phát hành từ giao diện GitHub Actions (\emph{Cloud Training}, \emph{Approved Model Release}) hoặc bằng \code{make train-run} và \code{make release-run}.
+
+\appsub{A.8. Truy cập giao diện}
+
+\begin{Verbatim}
+make ui-tunnels                  # MLflow :5000, FastAPI :8000, Argo CD :8443,
+make ui-tunnels ACTION=status    # Grafana :3000, Prometheus :9090
+kubectl -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 -d; echo
+curl -fsS http://127.0.0.1:8000/model-info
+\end{Verbatim}
+
+\appsub{A.9. Dựng lại cluster từ backup}
+
+Khi chỉ lớp Platform bị hủy, datasets, model artifacts, images và backup Registry vẫn còn trên S3 và ECR, nên không cần huấn luyện hay build lại. Sau các bước A.3 (chỉ lớp Platform) và A.4:
+
+\begin{Verbatim}
+aws s3 ls s3://<mlflow-backups-bucket>/postgres/ | sort | tail -2
+export MLFLOW_DB_PASSWORD=... GRAFANA_ADMIN_PASSWORD=...
+RESTORE_KEY=postgres/<file>.dump make cloud-deploy   # restore Registry
+make monitoring-deploy
+kubectl apply -f deploy/argocd/inference-application-automated.yaml
+make ui-tunnels
+make champion VERSION=<version đang phục vụ> EXECUTE=1
+make cloud-verify && make monitoring-verify
+\end{Verbatim}
+
+\appsub{A.10. Thu hẹp truy cập và dọn dẹp}
+
+\begin{Verbatim}
+make ui-tunnels ACTION=stop
+make tf-platform-down      # backup PostgreSQL lên S3 rồi hủy lớp Platform
+\end{Verbatim}
+
+Lệnh \code{tf-platform-down} chỉ hủy lớp Platform; S3, ECR và state của các lớp Bootstrap, Persistent được giữ lại. Nếu đã mở EKS endpoint cho \code{0.0.0.0/0} trong lúc thử nghiệm, cần đặt lại \code{TF_VAR_eks_public_access_cidrs} về địa chỉ \code{/32} và chạy lại \code{make tf-platform-plan} và \code{make tf-platform-apply}.

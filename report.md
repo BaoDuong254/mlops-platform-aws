@@ -247,16 +247,25 @@ Kiến trúc trên là cơ sở để triển khai các thành phần hạ tần
 
 # CHƯƠNG 3. HIỆN THỰC HỆ THỐNG
 
-Chương này trình bày các thành phần chính được hiện thực để xây dựng nền tảng MLOps trên AWS, tập trung vào quản lý hạ tầng, tự động hóa huấn luyện, triển khai dịch vụ và kiểm soát phát hành. Kết quả kiểm chứng và đánh giá hệ thống được trình bày tại Chương 4.
+Chương này trình bày quá trình hiện thực nền tảng MLOps trên AWS, tập trung vào cấu hình hạ tầng, quy trình huấn luyện, triển khai dịch vụ và các cơ chế kiểm soát phát hành. Những kết quả kiểm chứng và đánh giá hiệu năng được trình bày riêng trong Chương 4.
 
 ## 3.1. Triển khai hạ tầng AWS và Kubernetes
 
 ### 3.1.1. Quản lý hạ tầng bằng Terraform
 
-Hạ tầng được triển khai bằng Terraform, với mã nguồn tổ chức trong thư mục `infra/terraform/`. Các tài nguyên được quản lý thông qua ba lớp Bootstrap, Persistent và Platform như đã trình bày ở Chương 2. Việc phân tách này cho phép quản lý vòng đời hạ tầng độc lập với những dữ liệu và artifacts cần được bảo toàn.
+Hạ tầng được triển khai bằng Terraform, với mã nguồn tổ chức trong thư mục `infra/terraform/`. Ba lớp Bootstrap, Persistent và Platform được quản lý bằng các Terraform root module riêng biệt nhằm phân tách vòng đời tài nguyên và hạn chế ảnh hưởng đến dữ liệu khi thay đổi môi trường thực nghiệm.
 
-Trong quá trình hiện thực, nhóm sử dụng Terraform để cấu hình VPC trên hai Availability Zones, hệ thống mạng public/private subnets, Amazon EKS và các dịch vụ lưu trữ liên quan. Các tài nguyên lưu trữ quan trọng được áp dụng cơ chế mã hóa, versioning và hạn chế xóa ngoài ý muốn. Quá trình triển khai được thực hiện thông qua `terraform plan` và `terraform apply` để kiểm tra thay đổi trước khi áp dụng lên AWS.
+|Lớp|Thành phần hiện thực|Đặc điểm quản lý|
+|---|---|---|
+|Bootstrap|Terraform state S3 bucket|Khởi tạo state backend, sử dụng local state ban đầu|
+|Persistent|S3 datasets, model artifacts, PostgreSQL backups và ECR|Lưu trữ lâu dài, độc lập với vòng đời cluster|
+|Platform|VPC, EKS, IAM, Node Group, Pod Identity và add-ons|Quản lý môi trường chạy ứng dụng|
 
+Các S3 bucket thuộc lớp Persistent được cấu hình versioning, mã hóa SSE-S3, chặn public access và sử dụng `prevent_destroy` để tránh bị xóa ngoài ý muốn. Các ECR repository sử dụng immutable image tags nhằm hạn chế việc thay thế nội dung của một phiên bản image đã được phát hành.
+
+Ở lớp Platform, VPC được tổ chức với public và private subnets trên hai Availability Zones, kết hợp NAT Gateway và S3 Gateway Endpoint. Amazon EKS được triển khai trong private subnets; Kubernetes API hỗ trợ private endpoint và public endpoint với danh sách IPv4 `/32` được giới hạn cho truy cập quản trị.
+
+Quá trình triển khai được thực hiện theo thứ tự Bootstrap → Persistent → Platform. Mỗi lớp đều có bước `terraform plan` để kiểm tra thay đổi trước khi áp dụng, hạn chế nguy cơ tạo lại hoặc xóa những tài nguyên cần bảo toàn.
 
 ```mermaid
 
@@ -298,84 +307,167 @@ flowchart TB
 
 _Hình 3.1. Cấu trúc mạng và các thành phần hạ tầng triển khai trên AWS._
 
-### 3.1.2. Điều phối tài nguyên và quản lý quyền truy cập
+### 3.1.2. Điều phối tài nguyên trên Kubernetes
 
-Amazon EKS được sử dụng để vận hành các thành phần của nền tảng dưới dạng Kubernetes workloads. Nhóm triển khai Managed Node Group `system` cho các dịch vụ nền và sử dụng Karpenter để quản lý hai NodePool chuyên biệt:
+Amazon EKS được sử dụng để triển khai các thành phần ứng dụng dưới dạng Kubernetes workloads. Tài nguyên tính toán được tổ chức thành hai nhóm:
 
-- `**training-spot**`**:** Cấp phát Spot Instances cho các Kubernetes Jobs huấn luyện mô hình.
+**System workloads:** Managed Node Group `system` sử dụng EC2 On-Demand để vận hành các thành phần nền như Karpenter, Argo CD, MLflow, PostgreSQL và monitoring.
 
-- `**inference-on-demand**`**:** Sử dụng On-Demand Instances cho dịch vụ FastAPI nhằm hạn chế rủi ro gián đoạn trong quá trình phục vụ.
+**Application workloads:** Karpenter quản lý hai NodePool chuyên biệt, phân biệt theo loại tác vụ và hình thức cấp phát tài nguyên.
 
+|NodePool|Capacity type|Workload|
+|---|---|---|
+|`training-spot`|Spot|Kubernetes Jobs huấn luyện mô hình|
+|`inference-on-demand`|On-Demand|FastAPI model serving|
 
-Các workload được phân bổ thông qua node selectors, taints và tolerations. Karpenter hỗ trợ cấp phát tài nguyên khi có nhu cầu và thu hồi các node không còn workload, góp phần hạn chế chi phí vận hành.
+Các NodePool được cấu hình bằng `EC2NodeClass`, node labels, taints và tolerations. Training Job có `nodeSelector` tương ứng để được lập lịch lên Spot node, trong khi Pod phục vụ dự đoán sử dụng On-Demand node.
 
-Về bảo mật, hệ thống kết hợp AWS IAM, EKS Pod Identity và Kubernetes RBAC để phân quyền truy cập. Các GitHub Actions workflows sử dụng OIDC với IAM Role riêng cho Training và Release, cho phép truy cập AWS bằng credentials tạm thời thay vì lưu trữ access key trực tiếp trong mã nguồn.
+Karpenter có thể cấp phát EC2 khi xuất hiện Pod chưa có tài nguyên phù hợp và thực hiện consolidation khi node không còn workload. Cấu hình `WhenEmpty` kết hợp `consolidateAfter: 1m` được sử dụng để thu hồi các node rỗng, góp phần hạn chế chi phí tài nguyên không sử dụng.
+
+### 3.1.3. Quản lý quyền truy cập
+
+Hệ thống áp dụng AWS IAM, EKS Access Entries và Kubernetes RBAC để phân quyền giữa các thành phần. Các workload truy cập S3 thông qua EKS Pod Identity, tránh lưu AWS access key trực tiếp trong container.
+
+Đối với GitHub Actions, hai IAM Role riêng được cấu hình cho Training và Release workflow. Việc xác thực sử dụng OIDC để nhận credentials tạm thời, đồng thời giới hạn quyền truy cập theo nhiệm vụ.
+
+Các workflow chỉ được thực thi trên nhánh `main` đối với thao tác cloud và sử dụng chung một concurrency group theo cluster. Cơ chế này hạn chế việc hai quy trình cùng thay đổi cấu hình truy cập EKS trong lúc vận hành.
 
 ## 3.2. Pipeline huấn luyện và quản lý mô hình
 
-### 3.2.1. Xây dựng và thực thi Training Pipeline
+### 3.2.1. Xử lý và chuẩn bị dữ liệu
 
-Pipeline huấn luyện được hiện thực trong `src/training/`, sử dụng LightGBM cho bài toán dự đoán thời lượng chuyến đi taxi. Dữ liệu NYC TLC được xử lý và chia thành các tập training, validation và testing như đã trình bày ở Chương 1, sau đó lưu trữ trên Amazon S3. Logic tạo đặc trưng được tái sử dụng giữa training và inference nhằm bảo đảm tính nhất quán khi triển khai mô hình.
+Pipeline huấn luyện được triển khai trong `src/training/`, kết hợp các module xử lý dữ liệu, tạo đặc trưng, huấn luyện và đánh giá mô hình. Cấu hình dữ liệu và tham số huấn luyện được tách riêng tại `configs/training.yaml`, giúp thay đổi cấu hình thí nghiệm mà không phải chỉnh sửa logic của pipeline.
 
-Quy trình huấn luyện trên cloud được thực thi thông qua GitHub Actions workflow `train.yml`. Workflow xây dựng container image, đẩy lên Amazon ECR và khởi tạo Kubernetes Training Job trên Spot NodePool của EKS. Job thực hiện huấn luyện, đánh giá mô hình và ghi nhận kết quả vào MLflow, sau đó các tài nguyên tạm được dọn dẹp.
+Dữ liệu NYC TLC được tải theo tháng, kiểm tra SHA256 và đồng bộ lên Amazon S3. Trong quá trình xử lý, hệ thống loại bỏ bản ghi không hợp lệ, tính thời lượng chuyến đi và lấy mẫu xác định theo cấu hình. Việc phân chia train, validation và test được thực hiện theo thời gian như đã trình bày ở Chương 1.
 
-Chất lượng mô hình được đánh giá bằng hai chỉ số **MAE (Mean Absolute Error)** và **RMSE (Root Mean Squared Error)**, trong đó MAE được sử dụng làm tiêu chí chính để lựa chọn mô hình. Kết quả đánh giá trên tập validation là cơ sở cho bước kiểm duyệt trước khi đăng ký phiên bản mới.
+Một điểm quan trọng là logic tạo đặc trưng trong `src/training/features.py` được tái sử dụng cho cả training và inference. Cách tổ chức này giúp thống nhất thứ tự, kiểu dữ liệu và cách biểu diễn các đặc trưng, hạn chế sai lệch giữa dữ liệu huấn luyện và yêu cầu dự đoán thực tế.
 
-### 3.2.2. Validation Gate và MLflow Model Registry
+### 3.2.2. Huấn luyện mô hình trên EKS Spot
 
-Sau huấn luyện, hệ thống sử dụng Validation Gate để kiểm tra chất lượng của mô hình ứng viên so với mô hình tham chiếu. Điều kiện chấp nhận được xác định như sau:
+Quy trình huấn luyện trên cloud được thực thi thông qua GitHub Actions workflow `train.yml`. Sau khi kiểm tra cấu hình và quyền truy cập, workflow xây dựng training image, đẩy lên ECR và khởi tạo Kubernetes Job trên EKS.
+
+Training Job thực hiện các bước chính: tải dữ liệu từ S3, tiền xử lý, huấn luyện LightGBM, đánh giá MAE/RMSE và ghi nhận kết quả vào MLflow.
+
+Job được cấu hình với `backoffLimit: 2` và `activeDeadlineSeconds: 7200` nhằm giới hạn số lần thử lại và thời gian thực thi. Tài nguyên được khai báo với CPU request `1200m`, memory request 2 GiB và giới hạn tối đa 2 CPU, 3 GiB RAM.
+
+Việc sử dụng Spot NodePool giúp workload được cấp phát khi cần thiết, thay vì duy trì riêng một EC2 instance cho huấn luyện. Sau khi Job hoàn thành, workflow xác minh kết quả được lưu trong MLflow và thực hiện cleanup tài nguyên tạm.
+
+### 3.2.3. Validation Gate và Model Registry
+
+Sau quá trình huấn luyện, hệ thống sử dụng Validation Gate để quyết định candidate có đủ điều kiện đăng ký phiên bản mới hay không. Logic được hiện thực trong `src/training/gate.py` và `src/training/tracking.py`.
+
+Trước khi so sánh, hệ thống kiểm tra tính tương thích của tập validation, cấu trúc đặc trưng và định nghĩa metric giữa candidate với mô hình tham chiếu. Khi đã có `champion`, mô hình này được sử dụng làm reference; nếu chưa có phiên bản được phê duyệt, hệ thống sử dụng baseline phù hợp.
+
+Điều kiện chấp nhận candidate được xác định như sau:
 
 [  
 MAE_{\text{candidate}} \leq MAE_{\text{reference}} \times (1-\delta)  
 ]
 
-Trong đó, (\delta = 0{,}01) tương ứng với yêu cầu cải thiện tối thiểu **1% Validation MAE**. Khi đã có mô hình `champion`, hệ thống sử dụng phiên bản này làm tham chiếu; trường hợp chưa có phiên bản phù hợp sẽ sử dụng baseline đã xác định.
+Trong đó, (\delta = 0{,}01) là ngưỡng cải thiện tương đối tối thiểu 1% được khai báo tại `configs/mlflow.yaml`.
 
-Nếu candidate không đạt yêu cầu, kết quả thí nghiệm vẫn được lưu trong MLflow Tracking nhưng không tạo phiên bản Model Registry mới. Ngược lại, mô hình đạt điều kiện sẽ được đăng ký và phê duyệt để phục vụ quy trình phát hành.
+Khi candidate không đạt điều kiện, MLflow vẫn lưu thông tin thí nghiệm nhưng không đăng ký model version mới. Ngược lại, candidate đạt yêu cầu sẽ được đăng ký trong Model Registry với trạng thái phê duyệt và metadata tương ứng.
 
-MLflow sử dụng PostgreSQL để quản lý metadata và Amazon S3 để lưu trữ model artifacts, kèm thông tin định danh nhằm hỗ trợ truy vết phiên bản. Hệ thống cũng hiện thực cơ chế backup/restore cho PostgreSQL để bảo toàn dữ liệu Registry. Alias `champion` chỉ được cập nhật sau khi phiên bản mới hoàn tất kiểm chứng triển khai, không thay đổi ngay tại bước huấn luyện.
+Hệ thống cũng lưu các thông tin như MLflow run ID, dataset identity, source manifest checksum và phiên bản mã nguồn để hỗ trợ truy vết. Alias `champion` không được thay đổi trong quá trình training mà chỉ được cập nhật sau khi bản phát hành vượt qua bước kiểm chứng vận hành.
+
+### 3.2.4. Lưu trữ và khôi phục MLflow
+
+MLflow sử dụng PostgreSQL để lưu trữ metadata của experiments, runs và Model Registry, trong khi model artifacts được lưu trên Amazon S3. Vì hai nhóm dữ liệu được quản lý riêng, việc bảo toàn Registry đòi hỏi duy trì cả database metadata và các artifacts tương ứng.
+
+Cơ chế backup được triển khai trong `deploy/backup/backup.py`, sử dụng `pg_dump` để tạo PostgreSQL dump. Trước khi lưu lên S3, dữ liệu được khôi phục thử vào một database tạm và đối chiếu metadata. Backup được lưu cùng manifest chứa SHA256, kích thước và thông tin snapshot để kiểm tra tính toàn vẹn khi phục hồi.
+
+Quá trình restore sử dụng `pg_restore` với hai tùy chọn `--single-transaction` và `--exit-on-error`, nhằm tránh để lại trạng thái phục hồi một phần khi xảy ra lỗi. Đối với database chính, hệ thống chỉ cho phép restore khi database chưa có dữ liệu, hạn chế nguy cơ ghi đè Registry đang được sử dụng.
+
+Cơ chế này hỗ trợ khôi phục dữ liệu MLflow khi môi trường EKS cần được dựng lại, đồng thời tách vòng đời lưu trữ khỏi vòng đời hạ tầng thực nghiệm.
 
 ## 3.3. Triển khai dịch vụ suy luận và quy trình CI/CD
 
 ### 3.3.1. Xây dựng dịch vụ suy luận với FastAPI
 
-Dịch vụ suy luận được xây dựng bằng FastAPI, sử dụng mô hình LightGBM đã được phê duyệt trong MLflow Model Registry. Mô hình và các thành phần cần thiết được đóng gói cùng ứng dụng thành Docker image, cho phép xử lý yêu cầu mà không cần truy cập trực tiếp MLflow hoặc S3 trong mỗi lần dự đoán.
+Sau khi mô hình được huấn luyện và phê duyệt trong MLflow Model Registry, hệ thống cần cung cấp một dịch vụ suy luận để tiếp nhận yêu cầu và trả về kết quả dự đoán. Trong đề tài, nhóm sử dụng **FastAPI** kết hợp với Python 3.12 để triển khai API dự đoán thời lượng chuyến đi của NYC Yellow Taxi.
 
-Các API chính được triển khai bao gồm:
+Mô hình được đóng gói cùng các thành phần cần thiết cho suy luận, bao gồm trọng số, đặc tả đặc trưng và thông tin định danh phiên bản. Khi ứng dụng khởi động, hệ thống kiểm tra tính hợp lệ của gói mô hình và nạp mô hình vào bộ nhớ. Nhờ đó, quá trình xử lý yêu cầu không cần kết nối trực tiếp đến MLflow hoặc Amazon S3 để tải mô hình.
+
+Dịch vụ cung cấp các API chính như sau:
 
 |API|Chức năng|
 |---|---|
-|`POST /predict`|Tiếp nhận dữ liệu và trả về kết quả dự đoán.|
-|`GET /healthz`|Kiểm tra trạng thái hoạt động của ứng dụng.|
-|`GET /readyz`|Xác nhận dịch vụ sẵn sàng phục vụ.|
-|`GET /model-info`|Truy xuất thông tin và phiên bản mô hình.|
-|`GET /metrics`|Cung cấp metrics cho Prometheus.|
+|`POST /predict`|Tiếp nhận thông tin chuyến đi và trả về thời lượng dự đoán cùng phiên bản mô hình.|
+|`GET /healthz`|Kiểm tra tiến trình ứng dụng còn hoạt động.|
+|`GET /readyz`|Xác nhận mô hình đã được nạp và dịch vụ sẵn sàng nhận yêu cầu.|
+|`GET /model-info`|Cung cấp thông tin phiên bản, nguồn gốc và checksum của mô hình đang phục vụ.|
+|`GET /metrics`|Xuất các số liệu vận hành cho Prometheus thu thập.|
 
-Dữ liệu đầu vào được kiểm tra bằng Pydantic và chuyển đổi theo cùng đặc tả đặc trưng đã sử dụng khi huấn luyện. Dịch vụ được triển khai trên EKS với tài nguyên On-Demand để phục vụ các yêu cầu suy luận.
+Dữ liệu đầu vào được kiểm tra bằng Pydantic, bao gồm mã địa điểm đón, địa điểm trả và thời gian đón khách. Sau khi xác thực, ứng dụng chuyển đổi dữ liệu về định dạng đặc trưng đã sử dụng trong huấn luyện trước khi thực hiện dự đoán.
 
-### 3.3.2. Tự động hóa CI/CD và triển khai theo GitOps
+Dịch vụ được triển khai trên Amazon EKS với các worker node On-Demand, tách biệt với tài nguyên Spot dành cho huấn luyện nhằm duy trì khả năng phục vụ ổn định.
 
-Nhóm sử dụng GitHub Actions để tổ chức quy trình tự động hóa thông qua ba workflows:
+### 3.3.2. Tự động hóa CI/CD bằng GitHub Actions
+
+Nhóm sử dụng GitHub Actions để tự động kiểm tra mã nguồn, huấn luyện và phát hành phiên bản mô hình mới. Quy trình được tổ chức thành ba workflows với trách nhiệm riêng biệt.
 
 |Workflow|Chức năng|
 |---|---|
-|`ci.yml`|Kiểm thử mã nguồn và cấu hình hệ thống.|
-|`train.yml`|Huấn luyện mô hình trên EKS và thực hiện Validation Gate.|
-|`release.yml`|Đóng gói, triển khai và xác minh phiên bản mô hình được phê duyệt.|
+|`ci.yml`|Kiểm thử mã nguồn và cấu hình thuộc Infrastructure, Training, Serving và GitOps.|
+|`train.yml`|Huấn luyện trên EKS Spot, kiểm tra kết quả và xác định trạng thái phê duyệt mô hình.|
+|`release.yml`|Đóng gói phiên bản được phê duyệt, triển khai và xác minh trước khi cập nhật mô hình phục vụ.|
 
-Khi có thay đổi phù hợp trên nhánh `main`, hệ thống thực hiện CI và xác định nhu cầu huấn luyện dựa trên thay đổi của mã nguồn. Training workflow chỉ chuyển tiếp sang Release khi mô hình vượt qua Validation Gate, đồng thời sử dụng checkpoint để hạn chế xử lý trùng lặp.
+**Quy trình tích hợp liên tục (CI).** Khi có thay đổi được đẩy lên repository hoặc tạo Pull Request, GitHub Actions thực hiện các nhóm kiểm thử độc lập. Bước tổng hợp chỉ thành công khi cả bốn nhóm kiểm thử đều đạt yêu cầu. Các lần chạy CI trên Pull Request không được cấp quyền thực hiện thao tác lên hạ tầng AWS.
 
-Trong quá trình phát hành, mô hình được đóng gói thành Docker image và lưu trữ trên Amazon ECR với định danh digest bất biến. Release workflow cập nhật image digest trong GitOps manifests, sau đó Argo CD đồng bộ cấu hình mới lên Kubernetes.
+**Quy trình huấn luyện và phát hành tự động.** Đối với thay đổi trên nhánh `main`, hệ thống tiếp tục kiểm tra quyền kích hoạt tự động và xác định liệu các thành phần ảnh hưởng đến quá trình huấn luyện có thay đổi hay không. Việc so sánh dấu vân tay (fingerprint) của mã nguồn với checkpoint đã lưu giúp tránh thực hiện huấn luyện không cần thiết khi chỉ cập nhật tài liệu hoặc thông tin GitOps.
 
-Phiên bản mới tiếp tục được kiểm chứng thông qua Canary Deployment trước khi chính thức thay thế phiên bản đang phục vụ. Cách tổ chức này bảo đảm việc kiểm duyệt mô hình và quyết định phát hành được thực hiện độc lập.
+Khi phát hiện thay đổi hợp lệ và CI thành công, `train.yml` được gọi tự động thông qua cơ chế `workflow_call`. Sau huấn luyện, workflow đọc kết quả Validation Gate và xử lý theo hai trường hợp:
+
+- **Rejected:** Ghi nhận kết quả huấn luyện, dừng quy trình phát hành và giữ nguyên mô hình `champion`.
+
+- **Approved:** Chuyển chính xác tên, phiên bản, MLflow run và thông tin kiểm chứng của mô hình sang `release.yml`.
+
+Quy trình này không dựa đơn thuần vào trạng thái thành công của Training workflow để phát hành mô hình. Một phiên huấn luyện hoàn tất về mặt kỹ thuật vẫn có thể bị Validation Gate từ chối.
+
+Ngoài ra, hệ thống sử dụng checkpoint và các bước kiểm tra Git commit SHA để hạn chế việc xử lý trùng lặp hoặc phát hành từ mã nguồn đã lỗi thời. Chế độ kích hoạt thủ công vẫn được duy trì để phục vụ kiểm thử và bảo trì.
+
+### 3.3.3. Đóng gói và triển khai theo GitOps
+
+Trong Release workflow, phiên bản mô hình được phê duyệt được truy xuất từ MLflow Registry và kiểm tra lại thông tin nguồn gốc, trạng thái phê duyệt và tính toàn vẹn của các artifacts.
+
+Sau bước xác minh, hệ thống đóng gói mô hình cùng ứng dụng FastAPI thành Docker image và đẩy lên Amazon Elastic Container Registry (ECR). Image được định danh bằng digest bất biến (`sha256`) nhằm bảo đảm phiên bản triển khai tương ứng với gói mô hình đã được kiểm tra.
+
+Việc cập nhật hệ thống phục vụ được thực hiện theo phương pháp GitOps. Release workflow tạo một Git commit để cập nhật image digest và metadata định danh mô hình trong các Kubernetes manifests. Argo CD theo dõi repository và tự động đồng bộ trạng thái khai báo với các tài nguyên trên EKS.
+
+Cách tổ chức này tách biệt quá trình xây dựng phiên bản triển khai khỏi quá trình áp dụng cấu hình lên Kubernetes. Git trở thành nguồn quản lý trạng thái mong muốn, đồng thời cung cấp lịch sử thay đổi để phục vụ kiểm tra và khôi phục khi cần thiết.
+
+Quy trình phát hành chưa được xem là hoàn tất ngay sau khi Argo CD đồng bộ. Phiên bản mới còn phải vượt qua các bước kiểm tra Canary và xác minh dịch vụ trước khi được cập nhật thành `champion`.
 
 ## 3.4. Triển khai Canary, giám sát và tự động mở rộng
 
-### 3.4.1. Canary Deployment và cơ chế khôi phục
+### 3.4.1. Triển khai mô hình theo chiến lược Canary
 
-Hệ thống sử dụng Argo Rollouts kết hợp AWS Application Load Balancer để thực hiện triển khai Canary. Phiên bản ứng viên được kiểm tra bằng Smoke Test trước khi tiếp nhận lưu lượng theo các mức **10% và 50%**, với thời gian quan sát hai phút tại mỗi giai đoạn.
+Để hạn chế rủi ro khi phát hành mô hình mới, nhóm sử dụng Argo Rollouts kết hợp với AWS Load Balancer Controller để triển khai theo chiến lược Canary.
 
-Trong quá trình triển khai, Argo Rollouts sử dụng Prometheus để đánh giá các tiêu chí được cấu hình trong `AnalysisTemplate`:
+Hệ thống duy trì hai nhóm phục vụ:
+
+- **Stable:** Phiên bản đang hoạt động ổn định và tiếp nhận lưu lượng chính.
+
+- **Canary:** Phiên bản ứng viên được triển khai để kiểm tra trước khi thay thế Stable.
+
+Argo Rollouts quản lý quá trình chuyển đổi giữa hai phiên bản thông qua Internal Application Load Balancer (ALB). Quy trình triển khai được cấu hình theo các bước:
+
+|Giai đoạn|Phân bổ lưu lượng|Mục đích|
+|---|---|---|
+|Smoke Test|Stable 100% — Canary 0%|Kiểm tra readiness, định danh mô hình và khả năng dự đoán của ứng viên.|
+|Canary bước 1|Stable 90% — Canary 10%|Quan sát phiên bản mới với một phần lưu lượng.|
+|Canary bước 2|Stable 50% — Canary 50%|Tiếp tục đánh giá khi tỷ lệ lưu lượng tăng lên.|
+|Promotion|Stable mới 100%|Hoàn tất chuyển đổi sau khi các điều kiện kiểm tra đạt yêu cầu.|
+
+Hai giai đoạn Canary 10% và 50% được cấu hình thời gian tạm dừng là hai phút mỗi giai đoạn. Trong khoảng thời gian này, hệ thống tiếp tục đánh giá các chỉ số vận hành thông qua Prometheus.
+
+Để bảo đảm quá trình đánh giá có lưu lượng phù hợp trong môi trường thử nghiệm, Release workflow tự tạo một Kubernetes Job chạy k6 để gửi yêu cầu đến Internal ALB. Job sử dụng cấu hình 40 RPS, tối đa 20 virtual users và thời lượng giới hạn 600 giây. Workload tạo tải được cô lập trong namespace riêng, có giới hạn tài nguyên và được dọn dẹp khi quy trình phát hành kết thúc.
+
+### 3.4.2. Đánh giá Canary và cơ chế khôi phục
+
+Hệ thống sử dụng Prometheus để thu thập các chỉ số từ dịch vụ FastAPI và Argo Rollouts để thực hiện đánh giá dựa trên các điều kiện đã cấu hình trong `AnalysisTemplate`.
+
+Các tiêu chí kiểm tra chính bao gồm:
 
 |Tiêu chí|Điều kiện chấp nhận|
 |---|---|
@@ -384,20 +476,37 @@ Trong quá trình triển khai, Argo Rollouts sử dụng Prometheus để đán
 |P95 so với Stable|Nhỏ hơn `1,5 × P95 Stable + 50 ms`.|
 |Tốc độ yêu cầu đến Canary|Tối thiểu 0,2 request/giây.|
 
-Để cung cấp lưu lượng đánh giá trong môi trường thực nghiệm, Release workflow sử dụng Kubernetes Job chạy k6 với mức tải cấu hình 40 RPS.
+Các chỉ số được đánh giá định kỳ trong quá trình triển khai. Việc kiểm tra tốc độ yêu cầu nhằm hạn chế trường hợp kết luận chất lượng mô hình khi lưu lượng quan sát không đủ.
 
-Khi các điều kiện được đáp ứng, phiên bản mới được Promotion và cập nhật alias `champion` sau khi xác minh trạng thái phục vụ. Nếu Canary bị từ chối, Argo Rollouts thực hiện Abort để khôi phục lưu lượng về Stable; Release workflow tiếp tục hoàn tác thay đổi GitOps bằng cơ chế guarded Git revert.
+Nếu Canary đáp ứng các điều kiện, Argo Rollouts hoàn tất quá trình chuyển đổi. Release workflow tiếp tục xác minh image đang chạy, trạng thái dịch vụ và thông tin mô hình trước khi cập nhật alias `champion` trong MLflow Registry.
 
-Cơ chế khôi phục được áp dụng cho các trường hợp Canary bị từ chối theo điều kiện kiểm duyệt đã xác định, không mặc định bao phủ mọi tình huống lỗi trong quá trình phát hành.
+Ngược lại, khi Canary bị từ chối, Argo Rollouts thực hiện Abort để giữ lưu lượng ở phiên bản Stable. Release workflow sau đó sử dụng cơ chế guarded Git revert để hoàn tác commit triển khai ứng viên, với điều kiện trạng thái nhánh Git vẫn phù hợp để hoàn tác an toàn.
 
-### 3.4.2. Giám sát vận hành và tự động mở rộng
+Sau khi revert, Argo CD đồng bộ cấu hình được khôi phục và hệ thống kiểm tra lại trạng thái Stable. Việc cập nhật `champion` không được thực hiện đối với ứng viên bị từ chối.
 
-Hệ thống sử dụng Prometheus để thu thập các chỉ số vận hành từ FastAPI, bao gồm request rate, HTTP error rate và latency. Grafana được sử dụng để trực quan hóa metrics, phục vụ việc theo dõi tình trạng hệ thống và đánh giá các thử nghiệm.
+Cơ chế trên áp dụng cho trường hợp Canary được xác định là không đạt yêu cầu. Những tình huống như timeout, thiếu dữ liệu đánh giá hoặc gián đoạn kết nối cần được kiểm tra riêng, không mặc định được xem là đã rollback thành công.
 
-Khả năng tự động mở rộng được hiện thực thông qua Horizontal Pod Autoscaler (HPA), với đối tượng điều chỉnh là `inference-api` Rollout. HPA được cấu hình từ **1 đến 3 replica**, sử dụng ngưỡng CPU utilization mục tiêu **60%** và thời gian ổn định khi giảm replica là **300 giây**.
+### 3.4.3. Giám sát vận hành và tự động mở rộng
 
-HPA điều chỉnh số lượng Pod theo mức sử dụng CPU, trong khi Karpenter đảm nhiệm việc cấp phát tài nguyên node khi cần thiết. Các cơ chế này được tích hợp vào hệ thống serving để hỗ trợ điều chỉnh năng lực phục vụ theo tải.
+Bên cạnh việc đánh giá Canary, nhóm triển khai hệ thống giám sát dựa trên Prometheus và Grafana.
 
+Prometheus thu thập các chỉ số từ FastAPI, bao gồm số lượng yêu cầu, trạng thái HTTP và thời gian xử lý. Grafana cung cấp dashboard để theo dõi tình trạng hoạt động và quan sát các chỉ số trong quá trình thử nghiệm.
+
+Để điều chỉnh năng lực phục vụ theo tải, hệ thống sử dụng Horizontal Pod Autoscaler (HPA) với cấu hình:
+
+|Tham số|Giá trị|
+|---|---|
+|Đối tượng mở rộng|`inference-api` Rollout|
+|Số replica tối thiểu|1|
+|Số replica tối đa|3|
+|CPU utilization mục tiêu|60%|
+|Thời gian ổn định khi giảm replica|300 giây|
+
+HPA điều chỉnh số lượng Pod dựa trên mức sử dụng CPU, trong khi Karpenter hỗ trợ cung cấp tài nguyên node khi cụm cần thêm năng lực tính toán. Hai cơ chế hoạt động ở các cấp độ khác nhau: HPA quản lý số replica ứng dụng, còn Karpenter quản lý năng lực node của cụm.
+
+Sự kết hợp giữa Canary Deployment, giám sát và tự động mở rộng giúp hệ thống có khả năng kiểm soát chất lượng phiên bản phát hành, theo dõi tình trạng phục vụ và điều chỉnh tài nguyên theo nhu cầu.
+
+Kết quả kiểm chứng các chức năng này, bao gồm quy trình phát hành thành công, các trường hợp từ chối và hành vi mở rộng khi tăng tải, được trình bày trong Chương 4.
 
 
 # CHƯƠNG 4. THỰC NGHIỆM VÀ ĐÁNH GIÁ KẾT QUẢ
@@ -453,6 +562,23 @@ MLflow ghi nhận ba phiên bản mô hình đã được phê duyệt, với Va
 
 Đối với mô hình bị từ chối, thông tin huấn luyện vẫn được lưu trong MLflow Tracking để phục vụ truy vết, nhưng không xuất hiện thêm phiên bản trong Registry. Kết quả cho thấy hệ thống duy trì được lịch sử thí nghiệm mà không làm ảnh hưởng đến phiên bản đang phục vụ.
 
+### 4.2.3. Chất lượng dự đoán của mô hình champion
+
+Chất lượng dự đoán của mô hình champion v3 được đánh giá trên tập validation (03/2025) và tập test (04/2025), mỗi tập 100.000 bản ghi, và so sánh với baseline luôn dự đoán bằng trung vị thời lượng chuyến đi của tập huấn luyện (12 phút).
+
+**Bảng 4.2. Chất lượng dự đoán của mô hình champion v3 so với baseline**
+
+|Tập dữ liệu|Mô hình|MAE (phút)|RMSE (phút)|
+|---|---|---|---|
+|Validation (03/2025)|LightGBM v3|3,6445|6,1944|
+|Validation (03/2025)|Baseline trung vị|7,9247|12,6717|
+|Test (04/2025)|LightGBM v3|3,8995|6,5652|
+|Test (04/2025)|Baseline trung vị|8,4226|13,4526|
+
+LightGBM giảm MAE khoảng **54%** so với baseline trên cả hai tập. MAE trên tập test cao hơn validation khoảng 0,25 phút (khoảng 7%), phù hợp với việc tập test xa hơn về thời gian so với dữ liệu huấn luyện; mức chênh nhỏ cho thấy mô hình không bị phụ thuộc quá mức vào tập validation. RMSE lớn hơn MAE khoảng 1,7 lần, phản ánh vẫn còn một số chuyến đi có sai số lớn. Tập test chỉ được dùng để báo cáo, không tham gia quyết định của Validation Gate.
+
+Số liệu trên được lấy từ kết quả huấn luyện lại v3 với cùng cấu hình, dữ liệu và seed. Do quá trình huấn luyện có tính tất định, Validation MAE thu được trùng khớp với giá trị lưu trong Model Registry (3,6445 phút).
+
 ## 4.3. Kiểm chứng dịch vụ suy luận và giám sát vận hành
 
 ### 4.3.1. Kiểm chứng FastAPI Model Serving
@@ -489,7 +615,7 @@ Nhóm sử dụng k6 để tạo lưu lượng HTTP qua Internal ALB nhằm đá
 
 _Hình 4.6. Diễn biến thông lượng yêu cầu, mức sử dụng CPU và số lượng replica trong thử nghiệm HPA._
 
-**Bảng 4.2. Kết quả các kịch bản kiểm thử tải**
+**Bảng 4.3. Kết quả các kịch bản kiểm thử tải**
 
 |Chỉ số|Hiệu chỉnh tải|Tải phát hành thông thường|
 |---|---|---|
@@ -501,6 +627,8 @@ _Hình 4.6. Diễn biến thông lượng yêu cầu, mức sử dụng CPU và 
 |Dropped iterations|3.026|88|
 
 Hai kịch bản được thực hiện độc lập: thử nghiệm hiệu chỉnh tải sử dụng phiên bản Stable v1 để quan sát HPA, trong khi tải phát hành thông thường được ghi nhận trong quá trình phát hành v1 lên v2.
+
+Các số liệu k6 ghi nhận trong giai đoạn đầu của Phase 3 (khoảng 55.398 yêu cầu) không được sử dụng trong bảng trên. Khi rà soát, nhóm phát hiện biến môi trường `K6_VUS` và `K6_DURATION` ghi đè cấu hình `constant-arrival-rate`, khiến k6 tạo tải bão hòa theo số VU thay vì tốc độ cố định. Sau khi chuyển sang các biến `LOAD_*` riêng của dự án, các phép đo được thực hiện lại với tốc độ yêu cầu xác định như Bảng 4.3.
 
 Ở mức tải 40 RPS, hệ thống đạt tốc độ xử lý thực tế gần với mức yêu cầu, với P95 khoảng 31,63 ms và không ghi nhận HTTP failure trong bài kiểm thử này.
 
@@ -576,9 +704,9 @@ Kết quả này chứng minh chuỗi tự động hóa **CI → Training → Va
 
 ## 4.5. Ước tính chi phí hạ tầng
 
-Chi phí chủ yếu của nền tảng đến từ các tài nguyên chạy liên tục: EKS control plane và ba node EC2 `t3.large` On-Demand (hai node `system`, một node inference) như đã kiểm chứng ở mục 4.1. Bảng 4.4 ước tính chi phí theo giá On-Demand tại vùng `ap-southeast-1`, tra cứu tháng 11/2026.
+Chi phí chủ yếu của nền tảng đến từ các tài nguyên chạy liên tục: EKS control plane và ba node EC2 `t3.large` On-Demand (hai node `system`, một node inference) như đã kiểm chứng ở mục 4.1. Bảng 4.5 ước tính chi phí theo giá On-Demand tại vùng `ap-southeast-1`, tra cứu tháng 11/2026.
 
-**Bảng 4.4. Ước tính chi phí các tài nguyên chạy liên tục**
+**Bảng 4.5. Ước tính chi phí các tài nguyên chạy liên tục**
 
 |Thành phần|Số lượng|Đơn giá (USD/giờ)|Chi phí (USD/giờ)|
 |---|---|---|---|
@@ -604,22 +732,23 @@ Nhìn chung, hệ thống đã chứng minh được tính khả thi của việ
 
 ## 5.1. Kết quả đạt được và hạn chế
 
-Đề tài đã xây dựng và kiểm chứng thành công nền tảng MLOps trên AWS, tích hợp các chức năng chính của vòng đời Machine Learning, từ huấn luyện và quản lý mô hình đến triển khai, giám sát và kiểm soát phát hành.
+Đề tài đã xây dựng và kiểm chứng thành công một nền tảng MLOps trên AWS, tích hợp các thành phần từ huấn luyện, quản lý phiên bản mô hình đến triển khai, giám sát và kiểm soát phát hành. Thông qua bài toán dự đoán thời lượng chuyến đi taxi tại New York, hệ thống đã hiện thực các chức năng chính của vòng đời Machine Learning trên môi trường cloud.
 
-Những kết quả đạt được bao gồm:
+**Về hạ tầng và quản lý tài nguyên**, hệ thống sử dụng Terraform để triển khai và quản lý các dịch vụ AWS, kết hợp Amazon EKS và Karpenter để điều phối tài nguyên tính toán. Việc phân tách Spot Instances cho huấn luyện và On-Demand Instances cho dịch vụ suy luận giúp sử dụng tài nguyên phù hợp với đặc điểm của từng workload.
 
-- **Hạ tầng và quản lý tài nguyên:** Sử dụng Terraform để triển khai hạ tầng AWS, kết hợp Amazon EKS và Karpenter để điều phối tài nguyên. Workload huấn luyện được triển khai trên Spot Instances, trong khi dịch vụ suy luận sử dụng On-Demand Instances.
+**Về huấn luyện và quản lý mô hình**, pipeline LightGBM được tích hợp với MLflow để theo dõi thí nghiệm, lưu trữ artifacts và quản lý phiên bản. Validation Gate cho phép tự động đánh giá chất lượng mô hình, chỉ chấp thuận những ứng viên đáp ứng điều kiện đã xác định. Kết quả thực nghiệm xác nhận hệ thống có khả năng phân biệt giữa việc huấn luyện hoàn tất và việc mô hình đủ điều kiện phát hành.
 
-- **Huấn luyện và quản lý mô hình:** Xây dựng Training Pipeline với LightGBM, tích hợp MLflow để theo dõi thí nghiệm và quản lý phiên bản. Validation Gate hỗ trợ kiểm duyệt chất lượng mô hình trước khi chuyển sang giai đoạn phát hành.
+**Về triển khai và vận hành**, nền tảng đã kết hợp FastAPI, GitHub Actions, Argo CD và Argo Rollouts thành một quy trình phát hành có kiểm soát. Hệ thống thực hiện thành công chuỗi tự động hóa toàn trình CI → Training → Release, từ kiểm thử mã nguồn, huấn luyện trên cloud đến triển khai Canary và cập nhật phiên bản phục vụ. Khả năng từ chối bản phát hành không đạt yêu cầu, tự động hoàn tác cấu hình GitOps và duy trì phiên bản Stable đã được kiểm chứng được xác nhận riêng qua một lần Release kích hoạt thủ công có fault injection. Bên cạnh đó, Prometheus, Grafana và HPA hỗ trợ giám sát hiệu năng và điều chỉnh số lượng replica theo tải.
 
-- **Tự động hóa triển khai:** Tích hợp GitHub Actions, FastAPI, Argo CD và Argo Rollouts để thực hiện CI/CD và Canary Deployment. Hệ thống đã kiểm chứng thành công quy trình tự động toàn trình CI → Training → Release. Khả năng từ chối bản phát hành không đạt yêu cầu và khôi phục phiên bản Stable được kiểm chứng riêng qua một lần Release kích hoạt thủ công có fault injection.
+Tuy đạt được các mục tiêu chính, hệ thống vẫn tồn tại một số hạn chế:
 
-- **Giám sát và mở rộng:** Sử dụng Prometheus và Grafana để theo dõi các chỉ số vận hành. HPA cho phép tự động điều chỉnh số lượng replica theo mức sử dụng CPU.
+- **Khả năng sẵn sàng và khôi phục:** Môi trường thực nghiệm chưa được thiết kế và kiểm chứng theo yêu cầu High Availability toàn diện. PostgreSQL vẫn sử dụng một replica, trong khi cơ chế backup/restore đã được hiện thực nhưng chưa có đánh giá định lượng về thời gian và mức độ mất dữ liệu có thể chấp nhận khi xảy ra sự cố.
 
+- **Độ tin cậy khi phát hành:** Canary và cơ chế rollback đã được kiểm chứng trong các trường hợp xác định, nhưng vẫn ghi nhận lỗi tại ALB trong quá trình chuyển đổi lưu lượng. Hệ thống chưa bảo đảm triển khai không gián đoạn hoặc xử lý tự động mọi tình huống lỗi.
 
-Bên cạnh những kết quả trên, hệ thống vẫn còn một số hạn chế. Kiến trúc hiện tại chưa đáp ứng đầy đủ yêu cầu **High Availability** và **Disaster Recovery**. Mặc dù đã có cơ chế backup/restore, khả năng khôi phục khi xảy ra sự cố lớn vẫn cần được đánh giá thêm.
+- **Khả năng mở rộng và giám sát:** HPA đã thể hiện khả năng điều chỉnh replica, nhưng chưa có thử nghiệm đối chứng để xác định mức cải thiện thông lượng. Dữ liệu giám sát được lưu trữ ngắn hạn, chưa đáp ứng nhu cầu phân tích và đối chiếu hiệu năng trong thời gian dài.
 
-Đối với quá trình vận hành, cơ chế Canary và rollback mới được kiểm chứng trong các kịch bản xác định, chưa bao phủ mọi tình huống lỗi. HPA đã thể hiện khả năng tự động mở rộng nhưng chưa có thử nghiệm đối chứng để đánh giá hiệu quả cải thiện thông lượng. Ngoài ra, dữ liệu giám sát chưa được lưu trữ dài hạn và hệ thống chưa hỗ trợ phát hiện Data Drift để tự động kích hoạt tái huấn luyện.
+- **Phạm vi tự động hóa:** Quy trình đã hỗ trợ huấn luyện và phát hành tự động khi có thay đổi mã nguồn phù hợp, nhưng chưa hiện thực cơ chế phát hiện Data Drift và tự động kích hoạt tái huấn luyện dựa trên sự thay đổi của dữ liệu thực tế.
 
 ## 5.2. Hướng phát triển
 

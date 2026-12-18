@@ -22,7 +22,7 @@ Thông tin đề tài, GVHD Nguyễn Quang Hùng, lớp L01, nhóm 02 và bốn 
 - Nội dung 13 pt, baseline 18 pt với giãn dòng 1,3; thụt đầu dòng 1 cm. Header/footer kiểu monospace như mẫu, số trang/tổng trang màu đỏ.
 - Chương là **I–V** với số La Mã in hoa, đặt liên tục theo nội dung thay vì bắt buộc mở trang mới. Các mục và số hình/bảng giữ hệ đánh số tương ứng nguồn, ví dụ mục 4.1, Hình 4.1. Trang được đánh số liên tục sau bìa.
 - Chỉ có mục lục; không in danh mục hình hoặc danh mục bảng.
-- Cả 12 bảng có viền ngoài, đường kẻ dọc giữa các cột và đường ngang giữa các hàng. Chữ bảng 12 pt, caption đặt dưới bảng, nhãn đậm và phần mô tả nghiêng như mẫu.
+- Cả 18 bảng có viền ngoài, đường kẻ dọc giữa các cột và đường ngang giữa các hàng. Chữ bảng 12 pt, caption đặt dưới bảng, nhãn đậm và phần mô tả nghiêng như mẫu.
 - Hình/screenshot co theo tỷ lệ thực, rộng tối đa khoảng 94% vùng chữ; sơ đồ kiến trúc dùng hết chiều rộng. Không dùng `landscape`, không ép mỗi hình thành một trang riêng và không dùng `figure[H]`.
 
 ## Mapping hình và kiểm tra
